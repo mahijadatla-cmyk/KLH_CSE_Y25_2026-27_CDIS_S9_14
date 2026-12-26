@@ -1,0 +1,84 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Resources:
+  Table:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions: [{AttributeName: pk, AttributeType: S}, {AttributeName: sk, AttributeType: S}]
+      KeySchema: [{AttributeName: pk, KeyType: HASH}, {AttributeName: sk, KeyType: RANGE}]
+      PointInTimeRecoverySpecification: {PointInTimeRecoveryEnabled: true}
+  Resumes:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration: {BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true}
+      BucketEncryption: {ServerSideEncryptionConfiguration: [{ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}}]}
+      CorsConfiguration: {CorsRules: [{AllowedOrigins: ['*'], AllowedMethods: [POST], AllowedHeaders: ['*']}]}
+  Pool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UsernameAttributes: [email]
+      Schema: [{Name: name, AttributeDataType: String, Mutable: true}]
+      LambdaConfig: {PreSignUp: !GetAtt Confirm.Arn}
+  Confirm:
+    Type: AWS::Serverless::Function
+    Properties:
+      Runtime: nodejs24.x
+      Handler: index.handler
+      InlineCode: "exports.handler=async e=>{e.response.autoConfirmUser=true;return e}"
+  ConfirmPermission:
+    Type: AWS::Lambda::Permission
+    Properties: {FunctionName: !Ref Confirm, Action: 'lambda:InvokeFunction', Principal: cognito-idp.amazonaws.com, SourceArn: !GetAtt Pool.Arn}
+  Admins:
+    Type: AWS::Cognito::UserPoolGroup
+    Properties: {GroupName: admin, UserPoolId: !Ref Pool}
+  Client:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId: !Ref Pool
+      ExplicitAuthFlows: [ALLOW_USER_PASSWORD_AUTH, ALLOW_REFRESH_TOKEN_AUTH]
+  Api:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      CorsConfiguration: {AllowOrigins: ['*'], AllowHeaders: [authorization, content-type], AllowMethods: [GET, POST, PUT, DELETE]}
+      Auth:
+        DefaultAuthorizer: Cognito
+        Authorizers:
+          Cognito:
+            IdentitySource: $request.header.Authorization
+            JwtConfiguration:
+              issuer: !Sub https://cognito-idp.${AWS::Region}.amazonaws.com/${Pool}
+              audience: [!Ref Client]
+  Backend:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: backend/
+      Handler: index.handler
+      Runtime: nodejs24.x
+      Timeout: 10
+      Environment: {Variables: {TABLE: !Ref Table, BUCKET: !Ref Resumes}}
+      Policies:
+        - DynamoDBCrudPolicy: {TableName: !Ref Table}
+        - S3CrudPolicy: {BucketName: !Ref Resumes}
+      Events:
+        Get: {Type: HttpApi, Properties: {ApiId: !Ref Api, Method: GET, Path: '/{proxy+}'}}
+        Post: {Type: HttpApi, Properties: {ApiId: !Ref Api, Method: POST, Path: '/{proxy+}'}}
+        Put: {Type: HttpApi, Properties: {ApiId: !Ref Api, Method: PUT, Path: '/{proxy+}'}}
+        Delete: {Type: HttpApi, Properties: {ApiId: !Ref Api, Method: DELETE, Path: '/{proxy+}'}}
+  Site:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration: {BlockPublicAcls: true, IgnorePublicAcls: true, BlockPublicPolicy: false, RestrictPublicBuckets: false}
+  SitePolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref Site
+      PolicyDocument:
+        Statement:
+          - {Effect: Allow, Principal: '*', Action: 's3:GetObject', Resource: !Sub '${Site.Arn}/*'}
+Outputs:
+  ApiUrl: {Value: !GetAtt Api.ApiEndpoint}
+  ClientId: {Value: !Ref Client}
+  PoolId: {Value: !Ref Pool}
+  SiteBucket: {Value: !Ref Site}
+  WebsiteUrl: {Value: !Sub 'https://${Site.RegionalDomainName}/index.html'}

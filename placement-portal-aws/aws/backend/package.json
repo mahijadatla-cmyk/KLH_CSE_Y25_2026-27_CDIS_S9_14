@@ -1,0 +1,1 @@
+{"name":"placement-backend","version":"1.0.0","dependencies":{"@aws-sdk/client-dynamodb":"^3","@aws-sdk/lib-dynamodb":"^3","@aws-sdk/client-s3":"^3","@aws-sdk/s3-presigned-post":"^3","@aws-sdk/s3-request-presigner":"^3"}}
